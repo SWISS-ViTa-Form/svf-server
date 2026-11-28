@@ -722,6 +722,9 @@ def send_email_nouveau_cours_disponible(formateur_email, formateur_nom, cours_da
     else:
         horaire_html = f"<tr><td style=\"padding: 8px 0; color: #888;\">Horaire</td><td style=\"padding: 8px 0;\">{cours_data.get('heure_debut', '—')} – {cours_data.get('heure_fin', '—')}</td></tr>"
 
+    if cours_data.get('relance'):
+        return _email_relance_instructeurs(formateur_email, formateur_nom, cours_data, date_f, horaire_html)
+
     html_content = f"""
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
         <div style="background: #c0392b; padding: 20px; text-align: center;">
@@ -763,6 +766,80 @@ def send_email_nouveau_cours_disponible(formateur_email, formateur_nom, cours_da
         json=payload
     )
     print(f'[BREVO nouveau cours disponible] status={response.status_code} body={response.text}')
+    return response.status_code == 201, response.text
+
+
+RELANCE_SUJETS = [
+    "🚑 Code rouge : un cours cherche son instructeur·trice !",
+    "🆘 Avis de recherche : instructeur·trice motivé·e pour le {date}",
+    "🫀 30 compressions, 2 insufflations… et 1 instructeur·trice, svp !",
+    "📣 SOS mannequins en détresse le {date}",
+]
+RELANCE_ACCROCHES = [
+    "Nos mannequins se sentent un peu seuls : ils n'ont encore personne pour leur apprendre la vie.",
+    "Le DAE est chargé, les mannequins sont prêts, le café est en route… il ne manque plus que toi !",
+    "Promis, les mannequins ne mordent pas (et ils ne se plaignent jamais de la pause).",
+    "Notre défibrillateur a déjà analysé la situation : choc recommandé… d'enthousiasme !",
+]
+
+
+def _email_relance_instructeurs(formateur_email, formateur_nom, cours_data, date_f, horaire_html):
+    """Relance « sympa » quand un cours proche n'a pas encore tous ses instructeurs."""
+    import random
+    prenom = html_escape((formateur_nom or '').split(' ')[0] or 'toi')
+    try:
+        manquants = max(1, int(cours_data.get('manquants') or 1))
+    except (TypeError, ValueError):
+        manquants = 1
+    try:
+        jours = int(cours_data.get('jours'))
+    except (TypeError, ValueError):
+        jours = None
+    quand = ("aujourd'hui" if jours == 0 else 'demain' if jours == 1 else f'dans {jours} jours') if jours is not None else f'le {date_f}'
+    manque = 'un instructeur ou une instructrice' if manquants == 1 else f'{manquants} instructeurs·trices'
+    accroche = random.choice(RELANCE_ACCROCHES)
+    sujet = random.choice(RELANCE_SUJETS).format(date=date_f)
+    html_content = f"""
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+        <div style="background: #c0392b; padding: 22px; text-align: center;">
+            <div style="font-size: 38px; line-height: 1;">🚑🙋</div>
+            <h1 style="color: white; margin: 8px 0 0 0; font-size: 22px;">Un cours a besoin de toi !</h1>
+        </div>
+        <div style="padding: 28px 30px; background: #f9f9f9; font-size: 15px; line-height: 1.55;">
+            <p>Salut {prenom} !</p>
+            <p>Petit appel à l'aide : le cours ci-dessous a lieu <b>{quand}</b> et il lui manque encore <b>{manque}</b>.</p>
+            <p style="background: #fff6e5; border-radius: 8px; padding: 12px 14px; color: #8a5a00;">😄 {html_escape(accroche)}</p>
+            <div style="background: white; border-radius: 8px; padding: 18px 20px; margin: 18px 0; border-left: 4px solid #c0392b;">
+                <table style="width: 100%; border-collapse: collapse;">
+                    <tr><td style="padding: 7px 0; color: #888; width: 140px;">Cours</td><td style="padding: 7px 0; font-weight: bold;">{html_escape(cours_data['type_cours'])}</td></tr>
+                    <tr><td style="padding: 7px 0; color: #888;">Date</td><td style="padding: 7px 0; font-weight: bold;">{date_f}</td></tr>
+                    {horaire_html}
+                    <tr><td style="padding: 7px 0; color: #888;">Lieu</td><td style="padding: 7px 0;">{html_escape(cours_data.get('lieu') or '—')}</td></tr>
+                </table>
+            </div>
+            <p>Tu es dispo ? Un petit clic sur le portail (onglet <b>Cours disponibles</b>) et c'est réglé. 🙌</p>
+            <div style="text-align: center; margin: 24px 0;">
+                <a href="https://portail.swissvf.ch" style="background: #c0392b; color: white; padding: 13px 30px; border-radius: 8px; text-decoration: none; font-weight: bold;">Je me propose 🙋</a>
+            </div>
+            <p style="font-size: 13px; color: #888;">Pas dispo cette fois ? Aucun souci, ignore simplement ce message… et merci quand même ! 😉<br>Vincent</p>
+        </div>
+        <div style="background: #f0f0f0; padding: 16px; text-align: center; font-size: 12px; color: #888;">
+            Swiss ViTa Form — Av. Kiener 29, 1400 Yverdon-les-Bains — 078 892 02 63
+        </div>
+    </div>
+    """
+    payload = {
+        "sender": {"name": "Swiss ViTa Form", "email": "info@swissvf.ch"},
+        "to": [{"email": formateur_email, "name": formateur_nom}],
+        "subject": sujet,
+        "htmlContent": html_content
+    }
+    response = requests.post(
+        'https://api.brevo.com/v3/smtp/email',
+        headers={'api-key': BREVO_API_KEY, 'Content-Type': 'application/json'},
+        json=payload, timeout=20
+    )
+    print(f'[BREVO relance instructeurs] status={response.status_code}')
     return response.status_code == 201, response.text
 
 
