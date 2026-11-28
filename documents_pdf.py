@@ -561,7 +561,12 @@ def register_document_routes(app, logo_bytes, brevo_api_key):
                 url = (p or {}).get('url') or ''
                 if not url.startswith(SUPABASE_STORAGE_PUBLIC):
                     return jsonify({'error': f"Document non autorisé : {p.get('nom')}"}), 400
-                rr = requests.get(url, timeout=30)
+                # Stockage privé (sécurité phase 3) : téléchargement avec la clé du serveur
+                cle = os.environ.get('SUPABASE_SERVICE_KEY', '')
+                url_privee = url.replace('/storage/v1/object/public/', '/storage/v1/object/', 1)
+                rr = requests.get(url_privee, headers={'apikey': cle, 'Authorization': f'Bearer {cle}'}, timeout=30) if cle else None
+                if rr is None or rr.status_code != 200:
+                    rr = requests.get(url, timeout=30)   # ancien fonctionnement (stockage public)
                 if rr.status_code != 200:
                     return jsonify({'error': f"Document introuvable : {p.get('nom')}"}), 400
                 pieces.append({'content': base64.b64encode(rr.content).decode(), 'name': p.get('nom') or 'document.pdf'})
