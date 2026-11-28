@@ -1036,6 +1036,12 @@ def _normalize_address(address):
     return a
 
 
+# OpenRouteService a déménagé : api.openrouteservice.org est fermé depuis l'automne 2026
+# (erreur « 410 Gone »). Même clé API, nouvelles adresses sur api.heigit.org.
+ORS_GEOCODE = 'https://api.heigit.org/pelias/v1'
+ORS_DIRECTIONS = 'https://api.heigit.org/openrouteservice/v2/directions/driving-car'
+
+
 def geocode_ors(address):
     address = _normalize_address(address)
     # Cherche "rue ..., 1007 Lausanne"
@@ -1044,7 +1050,8 @@ def geocode_ors(address):
     if m:
         rue, npa, localite = m.group(1).strip(' ,'), m.group(2), m.group(3).strip()
         resp = requests.get(
-            'https://api.openrouteservice.org/geocode/search/structured',
+            ORS_GEOCODE + '/search/structured',
+            headers={'Authorization': ORS_API_KEY},
             params={
                 'api_key': ORS_API_KEY,
                 'address': rue,
@@ -1072,7 +1079,8 @@ def geocode_ors(address):
 
     # Repli : texte libre (lieux sans NPA, ex. "Golf de Payerne")
     resp = requests.get(
-        'https://api.openrouteservice.org/geocode/search',
+        ORS_GEOCODE + '/search',
+        headers={'Authorization': ORS_API_KEY},
         params={
             'api_key': ORS_API_KEY, 'text': address, 'size': 1,
             'boundary.country': 'CH',
@@ -1107,7 +1115,7 @@ def calculate_distance_km():
         lon2, lat2, label2 = geocode_ors(destination)
 
         resp = requests.post(
-            'https://api.openrouteservice.org/v2/directions/driving-car',
+            ORS_DIRECTIONS,
             headers={'Authorization': ORS_API_KEY, 'Content-Type': 'application/json'},
             json={'coordinates': [[lon1, lat1], [lon2, lat2]], 'preference': 'shortest'},
             timeout=15
