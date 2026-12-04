@@ -121,7 +121,31 @@ def ligne_rabais(l):
     return min(brut, r.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
 
 
+def option_retenue(doc, l, i=None):
+    """Ligne « en option » d'un devis : hors total, sauf si l'option est retenue (options_choisies = positions)."""
+    if not l.get('en_option'):
+        return False
+    pos = l.get('position') if l.get('position') is not None else (i + 1 if i is not None else None)
+    return pos in (doc.get('options_choisies') or [])
+
+
+def ligne_comptee(doc, l, i=None):
+    return not l.get('en_option') or option_retenue(doc, l, i)
+
+
+def _options_html(doc, lignes):
+    opts = [(i, l) for i, l in enumerate(sorted(lignes, key=lambda x: x.get('position', 0))) if l.get('en_option')]
+    if not opts:
+        return ''
+    li = ''.join(f"<li>{'✅' if option_retenue(doc, l, i) else '—'} {_esc(l.get('titre'))} "
+                 f"({_chf(ligne_brut(l) - ligne_rabais(l))}){' <b>choisie</b>' if option_retenue(doc, l, i) else ' non choisie'}</li>"
+                 for i, l in opts)
+    return f'<p>Options :</p><ul>{li}</ul>'
+
+
 def calcul_totaux(doc, lignes):
+    options = sum((ligne_brut(l) - ligne_rabais(l) for i, l in enumerate(lignes) if not ligne_comptee(doc, l, i)), Decimal(0))
+    lignes = [l for i, l in enumerate(lignes) if ligne_comptee(doc, l, i)]
     # Sous-total = prix avant rabais ; rabais des lignes affiché à part ; réduction globale appliquée ensuite
     sous = sum((ligne_brut(l) for l in lignes), Decimal(0))
     rabais_lignes = sum((ligne_rabais(l) for l in lignes), Decimal(0))
@@ -133,7 +157,7 @@ def calcul_totaux(doc, lignes):
     total = base - remise + taxes
     paye = _d(doc.get('montant_paye'))
     return {'sous_total': sous, 'rabais_lignes': rabais_lignes, 'remise': remise, 'remise_pct': remise_pct, 'remise_chf': remise_chf,
-            'taxes': taxes, 'total': total, 'paye': paye, 'reste': total - paye}
+            'taxes': taxes, 'total': total, 'paye': paye, 'reste': total - paye, 'options': options}
 
 
 def statut_affiche(doc):
@@ -323,8 +347,13 @@ def _build_document_pdf(doc, lignes, logo_bytes=None, serre=0):
     cw = [W - 76 * mm, 18 * mm, 28 * mm, 30 * mm]  # colonne description large = devis plus courts
     rows = [[Paragraph('ARTICLE OU SERVICE', st_th), Paragraph('QUANTITÉ', st_th),
              Paragraph('PRIX', st_th), Paragraph('TOTAL', st_th_r)]]
+    est_option = lambda x: x.get('en_option') and not option_retenue(doc, x)
     for l in sorted(lignes, key=lambda x: x.get('position', 0)):
-        cell = [Paragraph(f"<b>{_esc(l['titre'])}</b>", st_norm)]
+        if l.get('en_option'):
+            etiquette = 'OPTION RETENUE' if option_retenue(doc, l) else 'OPTION'
+            cell = [Paragraph(f"<font color='#185fa5' size='7'><b>{etiquette}</b></font><br/><b>{_esc(l['titre'])}</b>", st_norm)]
+        else:
+            cell = [Paragraph(f"<b>{_esc(l['titre'])}</b>", st_norm)]
         desc = (l.get('description') or '')
         if l.get('offert'):
             desc = (desc + ' *OFFERT*').strip()
@@ -335,8 +364,9 @@ def _build_document_pdf(doc, lignes, logo_bytes=None, serre=0):
             lib = f"{_num(l.get('remise_valeur'))} %" if l.get('remise_type') != 'chf' else ''
             cell.append(Paragraph(_esc(f"Rabais {lib} : -{_chf(rab)}".replace('  ', ' ')), st_desc))
         total_l = ligne_brut(l)  # prix avant rabais : le rabais est déduit dans les totaux
+        tot_txt = f"<font color='#185fa5'>({_chf(total_l - ligne_rabais(l))})</font>" if est_option(l) else _chf(total_l)
         rows.append([cell, Paragraph(_num(_d(l['quantite'])), st_norm),
-                     Paragraph(_chf(l['prix_unitaire']), st_norm), Paragraph(_chf(total_l), st_right)])
+                     Paragraph(_chf(l['prix_unitaire']), st_norm), Paragraph(tot_txt, st_right)])
     t = Table(rows, colWidths=cw, repeatRows=1)
     t.setStyle(TableStyle([
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
@@ -374,7 +404,13 @@ def _build_document_pdf(doc, lignes, logo_bytes=None, serre=0):
                              ('TOPPADDING', (0, 0), (-1, -1), 6), ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
                              ('LEFTPADDING', (0, 0), (0, -1), 0), ('RIGHTPADDING', (-1, 0), (-1, -1), 0),
                              ('VALIGN', (0, 0), (-1, -1), 'MIDDLE')]))
-    story.append(KeepTogether([tt, Spacer(1, 2 * mm * ks), box]))
+    bloc_tot = [tt, Spacer(1, 2 * mm * ks), box]
+    if tot.get('options', 0) > 0 and not est_facture:
+        bloc_tot += [Spacer(1, 2 * mm * ks), Paragraph(
+            "<font color='#185fa5'>Les lignes « OPTION » ne sont pas comprises dans le prix total. "
+            "Vous choisissez celles qui vous intéressent en acceptant le devis dans votre espace client.</font>",
+            s('opt', size=8, lead=11, alignment=TA_RIGHT))]
+    story.append(KeepTogether(bloc_tot))
 
     # --- Notes / conditions / paiement ---
     notes = (doc.get('notes') or '').strip()
@@ -487,6 +523,7 @@ def register_document_routes(app, logo_bytes, brevo_api_key):
                 <p>Personne : <strong>{_esc(data.get('nom') or '—')}</strong>
                 {'<br>Conditions générales acceptées.' if accepte else ''}</p>
                 {('<p>Commentaire : <em>' + _esc(comm) + '</em></p>') if comm else ''}
+                {_options_html(doc, lignes) if accepte else ''}
                 <p style="font-size:12px;color:#888">Le statut est déjà à jour dans le portail.</p>
               </div>
             </div>"""

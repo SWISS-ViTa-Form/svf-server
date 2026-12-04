@@ -20,6 +20,7 @@ from anniversaires_routes import register_anniversaires_routes
 from rappel_facturation import register_rappel_facturation_routes
 from rappels_bls import register_rappels_bls_routes
 from auth_routes import register_auth_routes
+from materiel_clients import register_materiel_clients_routes
 from mail_fiche_salaire import build_fiche_salaire_email
 from attestation_pdf import build_attestation_pdf
 
@@ -388,6 +389,7 @@ register_anniversaires_routes(app, BREVO_API_KEY)
 register_rappel_facturation_routes(app, BREVO_API_KEY)
 register_rappels_bls_routes(app, BREVO_API_KEY)
 register_auth_routes(app)
+register_materiel_clients_routes(app, BREVO_API_KEY)
 
 def send_email_formateur(formateur_email, formateur_nom, cours_data):
     """Envoyer un email de notification au formateur"""

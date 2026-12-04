@@ -40,6 +40,7 @@ ADMIN_TYPES = [
     ('contrat', 'Contrat de travail signé', 'Contrat', False),
     ('reglement', 'Règlement signé', 'Règlement', False),
     ('avenant', 'Avenant au contrat', 'Avenant', False),
+    ('certificat_salaire', 'Certificat de salaire (annuel, à nommer : ex. « Certificat de salaire 2026 »)', 'Certif. salaire', False),
     ('autre_admin', 'Autres documents (à nommer)', 'Autre', False),
 ]
 FORM_KEYS = {t[0] for t in FORMATEUR_TYPES}
@@ -47,7 +48,7 @@ ALL_KEYS = FORM_KEYS | {t[0] for t in ADMIN_TYPES}
 # Tous les types acceptent PLUSIEURS documents (ajout toujours possible, jamais de remplacement).
 MULTI_KEYS = set(ALL_KEYS)
 # "Autres documents" : un nom est obligatoire
-OTHER_KEYS = {'autre_formateur', 'autre_admin'}
+OTHER_KEYS = {'autre_formateur', 'autre_admin', 'certificat_salaire'}
 EXPIRY_REQUIRED = {t[0] for t in FORMATEUR_TYPES + ADMIN_TYPES if t[3]}
 PROFIL_FIELDS = ['civilite', 'date_naissance', 'adresse', 'npa_localite', 'telephone',
                  'avs_no', 'iban', 'banque_nom', 'banque_adresse',
@@ -553,6 +554,70 @@ def register_dossier_routes(app):
            prefer='resolution=merge-duplicates,return=minimal')
         log('admin', 'admin', fid, 'code_activation')
         return jsonify({'code': code[:5] + '-' + code[5:], 'expire': expire.isoformat()})
+
+    @app.route(P + '/admin/codes-tous', methods=['POST'])
+    @guard('admin')
+    def d_admin_codes_tous():
+        """Un code d'activation par mail à chaque instructeur actif dont le dossier n'est pas encore activé.
+        Les dossiers déjà activés ne sont jamais touchés (leur mot de passe reste valable)."""
+        brevo = os.environ.get('BREVO_API_KEY', '')
+        if not brevo:
+            raise DossierError('Envoi de mails non configuré (BREVO_API_KEY).', 503)
+        forms = sb('GET', 'formateurs', {'actif': 'eq.true', 'select': 'id,prenom,nom,login,email', 'order': 'nom.asc'}) or []
+        auths = {a['formateur_id']: a for a in (sb('GET', 'formateur_dossier_auth', {'select': 'formateur_id,pwd_hash'}) or [])}
+        envoyes, sans_email, erreurs, actifs = [], [], [], 0
+        alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+        for f in forms:
+            nom = f"{f.get('prenom') or ''} {f.get('nom') or ''}".strip()
+            if (auths.get(f['id']) or {}).get('pwd_hash'):
+                actifs += 1
+                continue
+            mail = (f.get('email') or '').strip()
+            if not mail or not f.get('login'):
+                sans_email.append(nom)
+                continue
+            code = ''.join(secrets.choice(alphabet) for _ in range(10))
+            expire = _now() + timedelta(days=7)
+            sb('POST', 'formateur_dossier_auth', body={'formateur_id': f['id'], 'pwd_hash': None, 'code_hash': generate_password_hash(code),
+                                                        'code_expire': expire.isoformat(), 'tentatives': 0, 'updated_at': _now().isoformat()},
+               prefer='resolution=merge-duplicates,return=minimal')
+            affiche = code[:5] + '-' + code[5:]
+            e = lambda x: str(x or '').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+            html = (
+                '<div style="font-family:Arial,sans-serif;font-size:14px;color:#222;max-width:600px">'
+                f"<p>Salut {e(f.get('prenom'))},</p>"
+                '<p><b>Merci d\'activer ton dossier personnel sur le portail Swiss ViTa Form : c\'est obligatoire pour tous les instructeurs.</b></p>'
+                '<p>C\'est désormais là que se trouvent tous tes <b>documents RH</b> : ton contrat, tes avenants, le règlement '
+                'et ton <b>certificat de salaire</b> (celui de 2026 y sera déposé début 2027, pour ta déclaration d\'impôts). '
+                'Ces documents ne seront plus envoyés par mail.</p>'
+                '<p>Voici ton code d\'activation personnel. <b>Il est valable 7 jours</b> : '
+                'active ton dossier <b>dans les 7 jours</b>, sinon il faudra m\'en demander un nouveau.</p>'
+                f'<p style="font-size:20px;letter-spacing:3px;background:#f6f6f4;padding:12px 16px;border-radius:8px;text-align:center">'
+                f'<b>{affiche}</b></p>'
+                f"<p style=\"font-size:12px;color:#888;text-align:center;margin-top:-6px\">Code valable jusqu'au {expire.astimezone().strftime('%d.%m.%Y')}</p>"
+                '<p><b>Pour l\'activer (une seule fois, 2 minutes) :</b></p><ol>'
+                '<li>Va sur <a href="https://portail.swissvf.ch">portail.swissvf.ch</a> et connecte-toi comme d\'habitude '
+                f"(identifiant : <b>{e(f.get('login'))}</b>).</li>"
+                '<li>Clique sur <b>« Ouvrir le dossier RH »</b> (ou « Ouvrir mon dossier »).</li>'
+                '<li>Choisis <b>« Première fois (code d\'activation) »</b>, tape le code ci-dessus et choisis un mot de passe '
+                'pour ton dossier : <b>12 caractères minimum, différent</b> de celui du portail.</li></ol>'
+                '<p>C\'est tout ! Ensuite, tu y retournes quand tu veux avec ce mot de passe pour consulter ou télécharger tes documents.</p>'
+                '<p style="font-size:12px;color:#888">Code expiré ou perdu ? Réponds simplement à ce mail.</p>'
+                '<p>Merci et à bientôt !<br>Vincent — Swiss ViTa Form</p></div>')
+            try:
+                r = requests.post('https://api.brevo.com/v3/smtp/email', timeout=20,
+                                  headers={'api-key': brevo, 'Content-Type': 'application/json'},
+                                  json={'sender': {'name': 'Swiss ViTa Form', 'email': 'info@swissvf.ch'},
+                                        'to': [{'email': mail, 'name': nom}], 'replyTo': {'email': 'info@swissvf.ch'},
+                                        'subject': '🔐 À faire dans les 7 jours : active ton dossier RH Swiss ViTa Form', 'htmlContent': html})
+                if r.status_code == 201:
+                    envoyes.append(nom)
+                    log('admin', 'admin', f['id'], 'code_activation_mail')
+                else:
+                    erreurs.append(f'{nom} ({r.status_code})')
+            except Exception as ex:
+                erreurs.append(f'{nom} ({str(ex)[:60]})')
+        return jsonify({'envoyes': envoyes, 'sans_email': sans_email, 'erreurs': erreurs, 'deja_actifs': actifs})
 
     @app.route(P + '/admin/journal', methods=['GET'])
     @guard('admin')

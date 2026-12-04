@@ -20,6 +20,7 @@ import requests
 from flask import jsonify, request
 
 import rappels_bls
+import materiel_clients
 
 SB_URL = os.environ.get('SUPABASE_URL', 'https://weguamuhrillncibedap.supabase.co').rstrip('/')
 TZ = ZoneInfo('Europe/Zurich')
@@ -78,7 +79,9 @@ def contenu(aujourdhui):
         'or': '(and(facturation.is.null,statut.is.null),and(facturation.is.null,statut.neq.annulé),facturation.eq.frais_annulation)',
         'order': 'date_cours.asc,heure_debut.asc'})
     brouillons = _sb('documents_commerciaux', {
-        'select': 'numero,client_nom,titre', 'type': 'eq.facture', 'statut': 'eq.brouillon', 'order': 'numero.asc'})
+        'select': 'numero,client_nom,titre', 'type': 'eq.facture', 'statut': 'eq.brouillon', 'order': 'numero.asc',
+        # facture préparée à l'avance (date d'émission future, ex. facture groupée en janvier) : rappel seulement à partir de cette date
+        'date_emission': f'lte.{aujourdhui.isoformat()}'})
     retards = _sb('documents_commerciaux', {
         'select': 'numero,client_nom,date_echeance,rappel_niveau', 'type': 'eq.facture', 'statut': 'eq.envoye',
         'date_echeance': f'lt.{aujourdhui.isoformat()}', 'order': 'date_echeance.asc'})
@@ -145,13 +148,15 @@ def bloc_annuel(aujourdhui):
     return titre, corps
 
 
-def construire_mail(aujourdhui, groupes, brouillons, retards, nb_bls, clients):
+def construire_mail(aujourdhui, groupes, brouillons, retards, nb_bls, clients, dae=(0, '', '')):
     n1, n2, n3 = len(groupes), len(brouillons), len(retards)
     morceaux = [f'{n1} cours à facturer' if n1 else '', f"{n2} facture{'s' if n2 > 1 else ''} à envoyer" if n2 else '',
                 f"{n3} en retard" if n3 else '', f"{nb_bls} rappel{'s' if nb_bls > 1 else ''} BLS" if nb_bls else '']
     titre_an, bloc_an = bloc_annuel(aujourdhui)
     if titre_an:
         morceaux.append(titre_an.split(' ', 1)[1].split(' :')[0])
+    if dae[0]:
+        morceaux.append(dae[1])
     sujet = '🧾 À faire cette semaine : ' + ' · '.join(x for x in morceaux if x)
 
     def age(date):
@@ -176,6 +181,7 @@ def construire_mail(aujourdhui, groupes, brouillons, retards, nb_bls, clients):
              + (f'<p><b>🧾 Cours terminés à facturer ({n1})</b></p><ul>{l1}</ul>' if n1 else '')
              + (f'<p><b>✉️ Factures créées mais pas encore envoyées ({n2})</b></p><ul>{l2}</ul>' if n2 else '')
              + (f'<p><b>⏰ Factures en retard de paiement ({n3})</b></p><ul>{l3}</ul>' if n3 else '')
+             + dae[2]
              + (f'<p><b>🔔 Rappels d\'échéance BLS à valider : {nb_bls}</b> (onglet Clients &amp; certificats)</p>' if nb_bls else '')
              + '<p style="text-align:center;margin:22px 0"><a href="https://portail.swissvf.ch" style="background:#c0392b;color:#fff;'
                'padding:11px 24px;border-radius:8px;text-decoration:none;font-weight:bold">Ouvrir le portail</a></p>'
@@ -191,11 +197,16 @@ def envoyer(brevo_key, aujourdhui, forcer=False):
     if not os.environ.get('SUPABASE_SERVICE_KEY'):
         return {'status': 'erreur', 'error': 'SUPABASE_SERVICE_KEY manquante'}
     groupes, brouillons, retards, nb_bls, clients = contenu(aujourdhui)
-    if not (groupes or brouillons or retards or nb_bls or bloc_annuel(aujourdhui)[0]):
+    try:
+        dae = materiel_clients.bloc_lundi(aujourdhui)
+    except Exception as e:
+        print(f'[rappel lundi] matériel clients ignoré : {e}')
+        dae = (0, '', '')
+    if not (groupes or brouillons or retards or nb_bls or dae[0] or bloc_annuel(aujourdhui)[0]):
         if not forcer:
             _marquer_envoye(sem)
         return {'status': 'rien_a_faire'}
-    sujet, corps = construire_mail(aujourdhui, groupes, brouillons, retards, nb_bls, clients)
+    sujet, corps = construire_mail(aujourdhui, groupes, brouillons, retards, nb_bls, clients, dae)
     m = requests.post('https://api.brevo.com/v3/smtp/email',
                       headers={'api-key': brevo_key, 'Content-Type': 'application/json'},
                       json={'sender': {'name': 'Swiss ViTa Form', 'email': DEST},

@@ -68,6 +68,9 @@ def register_anniversaires_routes(app, brevo_key):
         # Le même déclencheur quotidien sert aussi au rappel de facturation du lundi
         import rappel_facturation
         rappel_facturation.envoyer_sans_erreur(brevo_key)
+        # … et au contrôle hebdomadaire des défibrillateurs des clients
+        import materiel_clients
+        materiel_clients.envoyer_sans_erreur(brevo_key)
 
         # ?date=AAAA-MM-JJ permet de simuler « aujourd'hui » pour tester ; ?test=1 n'enregistre pas l'envoi du jour
         test = request.args.get('test') == '1'
